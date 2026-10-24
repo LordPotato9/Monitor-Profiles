@@ -1,0 +1,12 @@
+# Normalise line endings so the repo is identical on every machine.
+* text=auto eol=lf
+
+# Windows scripts keep CRLF.
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binary assets.
+*.ico binary
+*.png binary
+*.exe binary

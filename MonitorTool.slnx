@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MonitorTool.Core/MonitorTool.Core.csproj" />
+    <Project Path="src/MonitorTool/MonitorTool.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/MonitorProbe/MonitorProbe.csproj" />
+  </Folder>
+</Solution>
