@@ -316,6 +316,38 @@ public static class DisplayConfigApi
         SetDisplayConfigFlags flags);
 
     [DllImport("user32.dll")]
+    public static extern int QueryDisplayConfig(
+        uint flags,
+        ref uint numPathArrayElements,
+        [Out] PathInfo[] pathArray,
+        ref uint numModeInfoArrayElements,
+        [Out] ModeInfo[] modeInfoArray,
+        out uint topologyId);
+
+    /// <summary>Reads the persisted display configuration from Windows' database.</summary>
+    public static DisplayConfigSnapshot QueryDatabaseCurrent(out uint topologyId)
+    {
+        QueryDisplayFlags flags = QueryDisplayFlags.DatabaseCurrent | QueryDisplayFlags.VirtualModeAware;
+        int error = GetDisplayConfigBufferSizes(flags, out uint pathCount, out uint modeCount);
+        if (error != ErrorSuccess)
+        {
+            throw new Win32Exception(error, "GetDisplayConfigBufferSizes failed.");
+        }
+
+        var paths = new PathInfo[Math.Max(pathCount, 1)];
+        var modes = new ModeInfo[Math.Max(modeCount, 1)];
+        error = QueryDisplayConfig((uint)flags, ref pathCount, paths, ref modeCount, modes, out topologyId);
+        if (error != ErrorSuccess)
+        {
+            throw new Win32Exception(error, "QueryDisplayConfig (database) failed.");
+        }
+
+        Array.Resize(ref paths, (int)pathCount);
+        Array.Resize(ref modes, (int)modeCount);
+        return new DisplayConfigSnapshot(paths, modes);
+    }
+
+    [DllImport("user32.dll")]
     public static extern int DisplayConfigGetDeviceInfo(ref TargetDeviceName requestPacket);
 
     [DllImport("user32.dll")]

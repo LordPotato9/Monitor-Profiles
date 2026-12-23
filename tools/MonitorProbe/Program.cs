@@ -1,5 +1,6 @@
 using MonitorTool.Core.Core;
 using MonitorTool.Core.Models;
+using MonitorTool.Core.Native;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
@@ -33,6 +34,18 @@ switch (command)
     case "dump":
         Dump("CURRENT STATE");
         break;
+
+    case "db":
+        {
+            DisplayConfigSnapshot saved = DisplayConfigApi.QueryDatabaseCurrent(out uint topology);
+            Console.WriteLine($"--- PERSISTED DATABASE (topology=0x{topology:X}, {saved.Paths.Length} paths, {saved.Modes.Length} modes) ---");
+            foreach (PathInfo path in saved.Paths)
+            {
+                TargetDeviceName name = DisplayConfigApi.GetTargetName(path.TargetInfo.AdapterId, path.TargetInfo.Id);
+                Console.WriteLine($"    {(path.IsActive ? "ACTIVE  " : "INACTIVE")} src={path.SourceInfo.AdapterId}:{path.SourceInfo.Id} target={path.TargetInfo.AdapterId}:{path.TargetInfo.Id} avail={path.TargetInfo.TargetAvailable} modeSrc={path.SourceInfo.ModeInfoIdx:X8} modeTgt={path.TargetInfo.ModeInfoIdx:X8} name={name.MonitorFriendlyDeviceName}");
+            }
+            break;
+        }
 
     case "clone":
         {

@@ -236,7 +236,22 @@ public sealed class DisplayService
             return ApplyResult.Fail(0, assignmentError ?? "The layout could not be mapped onto the available display sources.");
         }
 
-        (PathInfo[] paths, ModeInfo[] modes) = BuildConfig(groups);
+        // Tell Windows explicitly about the monitors that are connected but should
+        // stay off. Without inactive paths in the display database Windows can turn
+        // them back on by itself when they wake up or a fullscreen game changes mode.
+        var activeTargets = new HashSet<(Luid Adapter, uint TargetId)>(
+            resolved.Select(r => (r.Target.AdapterId, r.Target.StableTargetId)));
+        var disabledTargets = catalogue.Values
+            .Where(t => t.Available && !activeTargets.Contains((t.AdapterId, t.StableTargetId)))
+            .ToList();
+
+        (PathInfo[] Paths, ModeInfo[] Modes) Plan()
+        {
+            (PathInfo[] paths, ModeInfo[] modes) = BuildConfig(groups);
+            return (AppendDisabledPaths(paths, all, activeTargets, disabledTargets), modes);
+        }
+
+        (PathInfo[] paths, ModeInfo[] modes) = Plan();
 
         if (Environment.GetEnvironmentVariable("MONITORTOOL_DEBUG") == "1")
         {
@@ -250,7 +265,7 @@ public sealed class DisplayService
             // Windows cannot work out where to put displays that sit on top of each
             // other. Putting them side by side is what the display settings do as well.
             Arrange(groups);
-            (paths, modes) = BuildConfig(groups);
+            (paths, modes) = Plan();
             error = ApplyConfig(paths, modes);
         }
 
@@ -285,27 +300,56 @@ public sealed class DisplayService
     private static int ApplyConfig(PathInfo[] paths, ModeInfo[] modes)
     {
         // SaveToDatabase makes the layout stick across a restart and stops Windows
-        // from bringing a disconnected monitor back on its own.
-        SetDisplayConfigFlags flags = SetDisplayConfigFlags.UseSuppliedDisplayConfig
+        // from bringing a disconnected monitor back on its own. Do not add
+        // SDC_PATH_PERSIST_IF_REQUIRED here: Windows rejects that combination when
+        // the supplied config contains inactive paths (error 87).
+        SetDisplayConfigFlags strict = SetDisplayConfigFlags.UseSuppliedDisplayConfig
             | SetDisplayConfigFlags.Apply
-            | SetDisplayConfigFlags.AllowChanges
-            | SetDisplayConfigFlags.SaveToDatabase
-            | SetDisplayConfigFlags.PathPersistIfRequired;
+            | SetDisplayConfigFlags.SaveToDatabase;
+
+        SetDisplayConfigFlags saved = strict | SetDisplayConfigFlags.AllowChanges;
 
         SetDisplayConfigFlags plain = SetDisplayConfigFlags.UseSuppliedDisplayConfig
             | SetDisplayConfigFlags.Apply
             | SetDisplayConfigFlags.AllowChanges;
 
-        int error = DisplayConfigApi.SetDisplayConfig(
-            (uint)paths.Length, paths, (uint)modes.Length, modes, flags);
+        bool debug = Environment.GetEnvironmentVariable("MONITORTOOL_DEBUG") == "1";
 
-        if (error != 0)
+        int TryAll()
         {
-            // Some drivers refuse the saved form, try without it so the layout still
-            // applies right now.
-            error = DisplayConfigApi.SetDisplayConfig(
-                (uint)paths.Length, paths, (uint)modes.Length, modes, plain);
+            int code = DisplayConfigApi.SetDisplayConfig(
+                (uint)paths.Length, paths, (uint)modes.Length, modes, strict);
+            if (debug)
+            {
+                Console.WriteLine($"SetDisplayConfig strict: {code} ({paths.Length} paths, {modes.Length} modes)");
+            }
+
+            if (code != 0)
+            {
+                code = DisplayConfigApi.SetDisplayConfig(
+                    (uint)paths.Length, paths, (uint)modes.Length, modes, saved);
+                if (debug)
+                {
+                    Console.WriteLine($"SetDisplayConfig saved: {code}");
+                }
+            }
+
+            if (code != 0)
+            {
+                // Some drivers refuse the saved form, try without it so the layout
+                // still applies right now.
+                code = DisplayConfigApi.SetDisplayConfig(
+                    (uint)paths.Length, paths, (uint)modes.Length, modes, plain);
+                if (debug)
+                {
+                    Console.WriteLine($"SetDisplayConfig plain: {code}");
+                }
+            }
+
+            return code;
         }
+
+        int error = TryAll();
 
         if (IsTransient(error))
         {
@@ -314,16 +358,7 @@ public sealed class DisplayService
             foreach (int wait in new[] { 600, 1500 })
             {
                 Thread.Sleep(wait);
-
-                error = DisplayConfigApi.SetDisplayConfig(
-                    (uint)paths.Length, paths, (uint)modes.Length, modes, flags);
-
-                if (error != 0)
-                {
-                    error = DisplayConfigApi.SetDisplayConfig(
-                        (uint)paths.Length, paths, (uint)modes.Length, modes, plain);
-                }
-
+                error = TryAll();
                 if (!IsTransient(error))
                 {
                     break;
@@ -743,6 +778,57 @@ public sealed class DisplayService
         }
 
         return true;
+    }
+
+    private static PathInfo[] AppendDisabledPaths(
+        PathInfo[] activePaths,
+        DisplayConfigSnapshot all,
+        HashSet<(Luid Adapter, uint TargetId)> activeTargets,
+        List<TargetDetails> disabledTargets)
+    {
+        var list = new List<PathInfo>(activePaths.Length + disabledTargets.Count);
+        list.AddRange(activePaths);
+        var seen = new HashSet<(Luid Adapter, uint TargetId)>(activeTargets);
+
+        foreach (TargetDetails target in disabledTargets)
+        {
+            if (!seen.Add((target.AdapterId, target.StableTargetId)))
+            {
+                continue;
+            }
+
+            PathInfo[] matches = all.Paths
+                .Where(p => p.TargetInfo.AdapterId.Equals(target.AdapterId)
+                    && (p.TargetInfo.Id == target.StableTargetId || p.TargetInfo.Id == target.TargetId))
+                .Take(1)
+                .ToArray();
+
+            PathInfo disabled;
+            if (matches.Length == 0)
+            {
+                disabled = default;
+                disabled.SourceInfo.AdapterId = target.AdapterId;
+                disabled.TargetInfo.AdapterId = target.AdapterId;
+                disabled.TargetInfo.OutputTechnology = target.OutputTechnology;
+                disabled.TargetInfo.Rotation = target.Rotation;
+                disabled.TargetInfo.Scaling = target.Scaling;
+                disabled.TargetInfo.RefreshRate = target.RefreshRate;
+                disabled.TargetInfo.ScanLineOrdering = target.ScanLineOrdering;
+                disabled.TargetInfo.TargetAvailable = true;
+            }
+            else
+            {
+                disabled = matches[0];
+            }
+
+            disabled.Flags &= ~PathFlags.Active;
+            disabled.SourceInfo.ModeInfoIdx = DisplayConfigApi.PathModeIdxInvalid;
+            disabled.TargetInfo.ModeInfoIdx = DisplayConfigApi.PathModeIdxInvalid;
+            disabled.TargetInfo.Id = target.StableTargetId;
+            list.Add(disabled);
+        }
+
+        return list.ToArray();
     }
 
     private static (PathInfo[] Paths, ModeInfo[] Modes) BuildConfig(List<LayoutGroup> groups)
