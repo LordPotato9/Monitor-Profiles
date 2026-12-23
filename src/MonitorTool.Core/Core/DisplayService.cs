@@ -284,9 +284,12 @@ public sealed class DisplayService
 
     private static int ApplyConfig(PathInfo[] paths, ModeInfo[] modes)
     {
+        // SaveToDatabase makes the layout stick across a restart and stops Windows
+        // from bringing a disconnected monitor back on its own.
         SetDisplayConfigFlags flags = SetDisplayConfigFlags.UseSuppliedDisplayConfig
             | SetDisplayConfigFlags.Apply
             | SetDisplayConfigFlags.AllowChanges
+            | SetDisplayConfigFlags.SaveToDatabase
             | SetDisplayConfigFlags.PathPersistIfRequired;
 
         SetDisplayConfigFlags plain = SetDisplayConfigFlags.UseSuppliedDisplayConfig
@@ -298,7 +301,8 @@ public sealed class DisplayService
 
         if (error != 0)
         {
-            // Persisting the layout is a nicety, not a requirement. Retry without it.
+            // Some drivers refuse the saved form, try without it so the layout still
+            // applies right now.
             error = DisplayConfigApi.SetDisplayConfig(
                 (uint)paths.Length, paths, (uint)modes.Length, modes, plain);
         }
@@ -312,7 +316,13 @@ public sealed class DisplayService
                 Thread.Sleep(wait);
 
                 error = DisplayConfigApi.SetDisplayConfig(
-                    (uint)paths.Length, paths, (uint)modes.Length, modes, plain);
+                    (uint)paths.Length, paths, (uint)modes.Length, modes, flags);
+
+                if (error != 0)
+                {
+                    error = DisplayConfigApi.SetDisplayConfig(
+                        (uint)paths.Length, paths, (uint)modes.Length, modes, plain);
+                }
 
                 if (!IsTransient(error))
                 {
