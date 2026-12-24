@@ -585,45 +585,55 @@ public sealed class MainForm : Form
 
         var item = (ListViewItem)e.Item!;
         var monitor = (MonitorInfo)item.Tag!;
+        var list = (ListView)sender!;
 
         Color background = item.Selected ? Theme.AccentDark : item.Index % 2 == 0 ? Theme.Surface : Theme.SurfaceAlt;
         using var brush = new SolidBrush(background);
         e.Graphics.FillRectangle(brush, e.Bounds);
+
+        // Paint every column here. When the hot item changes Windows repaints the
+        // row but only sends DrawSubItem for the first column, so text in the other
+        // columns would otherwise vanish until the row is selected.
+        int x = e.Bounds.Left;
+        for (int column = 0; column < list.Columns.Count && column < item.SubItems.Count; column++)
+        {
+            var bounds = new Rectangle(x, e.Bounds.Top, list.Columns[column].Width, e.Bounds.Height);
+            DrawMonitorCell(e.Graphics, monitor, item.SubItems[column].Text, column, bounds);
+            x += bounds.Width;
+        }
     }
 
     private void OnDrawMonitorSubItem(object? sender, DrawListViewSubItemEventArgs e)
     {
         e.DrawDefault = false;
+    }
 
-        var item = (ListViewItem)e.Item!;
-        var monitor = (MonitorInfo)item.Tag!;
-
-        if (e.ColumnIndex == 0)
+    private void DrawMonitorCell(Graphics graphics, MonitorInfo monitor, string text, int column, Rectangle bounds)
+    {
+        if (column == 0)
         {
-            Theme.DrawDot(e.Graphics, Theme.ForState(monitor.State), e.Bounds, monitor.IsActive);
+            Theme.DrawDot(graphics, Theme.ForState(monitor.State), bounds, monitor.IsActive);
             return;
         }
 
-        string text = e.SubItem?.Text ?? string.Empty;
-        Color color = e.ColumnIndex switch
+        Color color = column switch
         {
             1 => Theme.Text,
             2 => Theme.ForState(monitor.State),
             _ => Theme.TextDim,
         };
 
-        if (monitor.IsMirrored && e.ColumnIndex == 3)
+        if (monitor.IsMirrored && column == 3)
         {
             text += "  (mirrored)";
             color = Theme.Warning;
         }
 
-        Rectangle bounds = e.Bounds;
         bounds.Offset(4, 0);
         bounds.Width -= 6;
 
         TextRenderer.DrawText(
-            e.Graphics,
+            graphics,
             text,
             Font,
             bounds,
@@ -636,31 +646,36 @@ public sealed class MainForm : Form
         e.DrawDefault = false;
 
         var item = (ListViewItem)e.Item!;
+        var list = (ListView)sender!;
+
         Color background = item.Selected ? Theme.AccentDark : item.Index % 2 == 0 ? Theme.Surface : Theme.SurfaceAlt;
         using var brush = new SolidBrush(background);
         e.Graphics.FillRectangle(brush, e.Bounds);
+
+        // Paint every column here for the same reason as the monitor list: a hover
+        // repaint only sends DrawSubItem for column 0.
+        int x = e.Bounds.Left;
+        for (int column = 0; column < list.Columns.Count && column < item.SubItems.Count; column++)
+        {
+            var bounds = new Rectangle(x, e.Bounds.Top, list.Columns[column].Width, e.Bounds.Height);
+            bounds.Offset(4, 0);
+            bounds.Width -= 6;
+
+            TextRenderer.DrawText(
+                e.Graphics,
+                item.SubItems[column].Text,
+                Font,
+                bounds,
+                column == 0 ? Theme.Text : Theme.TextDim,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            x += list.Columns[column].Width;
+        }
     }
 
     private void OnDrawLayoutSubItem(object? sender, DrawListViewSubItemEventArgs e)
     {
         e.DrawDefault = false;
-
-        var item = (ListViewItem)e.Item!;
-        var profile = (DisplayProfile)item.Tag!;
-
-        Color color = e.ColumnIndex == 0 ? Theme.Text : Theme.TextDim;
-
-        Rectangle bounds = e.Bounds;
-        bounds.Offset(4, 0);
-        bounds.Width -= 6;
-
-        TextRenderer.DrawText(
-            e.Graphics,
-            e.SubItem?.Text ?? string.Empty,
-            Font,
-            bounds,
-            color,
-            TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
     private void RefreshDisplays()
