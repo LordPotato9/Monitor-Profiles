@@ -222,7 +222,7 @@ public sealed class MainForm : Form
         _monitorList.DoubleClick += (_, _) => MirrorSelection();
         _monitorList.Resize += (_, _) => FitColumns(_monitorList);
         _monitorList.ColumnWidthChanged += (_, _) => OnColumnWidthChanged(_monitorList);
-        _monitorList.ColumnDragged += (_, e) => OnColumnDragged(_monitorList, e.Column, e.DesiredWidth);
+        _monitorList.ColumnDragged += (_, e) => OnColumnDragged(_monitorList, e);
 
         panel.Controls.Add(_monitorList, 0, 1);
 
@@ -270,7 +270,7 @@ public sealed class MainForm : Form
         _layoutList.DoubleClick += (_, _) => ApplySelectedLayout();
         _layoutList.Resize += (_, _) => FitColumns(_layoutList);
         _layoutList.ColumnWidthChanged += (_, _) => OnColumnWidthChanged(_layoutList);
-        _layoutList.ColumnDragged += (_, e) => OnColumnDragged(_layoutList, e.Column, e.DesiredWidth);
+        _layoutList.ColumnDragged += (_, e) => OnColumnDragged(_layoutList, e);
 
         panel.Controls.Add(_layoutList, 0, 1);
 
@@ -428,18 +428,84 @@ public sealed class MainForm : Form
         FitColumns(list);
     }
 
-    private void OnColumnDragged(FittedListView list, int column, int desiredWidth)
+    /// <summary>
+    /// Excel-style divider drag: only the dragged column changes width and the
+    /// following columns shift. To keep the whole table in one view (no bottom
+    /// scroll bar, no empty strip), the last column absorbs the difference.
+    /// </summary>
+    private void OnColumnDragged(FittedListView list, FittedListView.ColumnDragEventArgs e)
     {
-        if (!_naturalWidths.TryGetValue(list, out int[]? natural) || natural.Length != list.Columns.Count)
+        int count = list.Columns.Count;
+        int column = e.Column;
+        if (count < 2 || column < 0 || column >= count - 1 || e.StartWidths.Length != count)
         {
-            RememberColumnWidths(list);
-            natural = _naturalWidths[list];
+            return;
         }
 
-        int[] widths = (int[])natural.Clone();
-        widths[column] = Math.Max(MinColumnWidth, desiredWidth);
+        int available = list.ClientSize.Width - VerticalScrollBarWidth(list);
+        int last = count - 1;
+        int[] widths = (int[])e.StartWidths.Clone();
+
+        // Sum of the fixed columns (everything except the dragged and last one).
+        int fixedTotal = 0;
+        for (int i = 0; i < count; i++)
+        {
+            if (i != column && i != last)
+            {
+                fixedTotal += widths[i];
+            }
+        }
+
+        int maxColumn = Math.Max(MinColumnWidth, available - fixedTotal - MinColumnWidth);
+        widths[column] = Math.Clamp(e.DesiredWidth, MinColumnWidth, maxColumn);
+        widths[last] = Math.Max(MinColumnWidth, available - fixedTotal - widths[column]);
+
+        // If the last column would be squeezed below its minimum, take the
+        // remaining space from the columns to the right of the dragged one.
+        int deficit = (fixedTotal + widths[column] + widths[last]) - available;
+        for (int i = last - 1; i > column && deficit > 0; i--)
+        {
+            int slack = Math.Max(0, widths[i] - MinColumnWidth);
+            int take = Math.Min(deficit, slack);
+            widths[i] -= take;
+            deficit -= take;
+        }
+
+        if (deficit > 0)
+        {
+            widths[column] = Math.Max(MinColumnWidth, widths[column] - deficit);
+        }
+
+        // Hand any rounding drift to the last column so the sum matches exactly.
+        int sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            sum += widths[i];
+        }
+
+        widths[last] += available - sum;
+
         _naturalWidths[list] = widths;
-        FitColumns(list);
+        _fitting = true;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                list.Columns[i].Width = widths[i];
+            }
+        }
+        finally
+        {
+            _fitting = false;
+        }
+
+        if (!_appliedWidths.TryGetValue(list, out int[]? applied) || !SameWidths(applied, widths))
+        {
+            _appliedWidths[list] = widths;
+            RefreshScrollRange(list);
+        }
+
+        list.HideHorizontalScrollBar();
     }
 
     private void RememberColumnWidths(FittedListView list)
@@ -572,6 +638,11 @@ public sealed class MainForm : Form
         {
             _appliedWidths[list] = widths;
             RefreshScrollRange(list);
+        }
+
+        if (list is FittedListView fitted)
+        {
+            fitted.HideHorizontalScrollBar();
         }
     }
 

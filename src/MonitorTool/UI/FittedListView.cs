@@ -11,9 +11,11 @@ public sealed class FittedListView : ListView
 {
     private const int WmNotify = 0x004E;
     private const int WmSetCursor = 0x0020;
+    private const int WmEraseBackground = 0x0086;
     private const int WmLeftButtonDown = 0x0201;
     private const int WmMouseMove = 0x0200;
     private const int WmLeftButtonUp = 0x0202;
+    private const int SbHorizontal = 0;
     private const int LvmGetHeader = 0x101F;
     private const int HtClient = 1;
     private const int HdnDividerDblClickA = -305;
@@ -93,9 +95,13 @@ public sealed class FittedListView : ListView
                 return ClientSize.Width;
             }
 
-            return rect.Right - rect.Left;
+            // GetClientRect returns physical pixels; ListView column widths are
+            // logical pixels at the current DPI.
+            return (int)Math.Round((rect.Right - rect.Left) / DpiScale);
         }
     }
+
+    private double DpiScale => Math.Max(0.5, DeviceDpi / 96.0);
 
     protected override void OnHandleCreated(EventArgs e)
     {
@@ -175,10 +181,23 @@ public sealed class FittedListView : ListView
         return edges;
     }
 
+    /// <summary>
+    /// The native list can briefly display a horizontal scroll bar while a
+    /// column width changes; make sure it stays hidden when everything fits.
+    /// </summary>
+    internal void HideHorizontalScrollBar()
+    {
+        if (IsHandleCreated)
+        {
+            NativeMethods.ShowScrollBar(Handle, SbHorizontal, false);
+        }
+    }
+
     public sealed class ColumnDragEventArgs : EventArgs
     {
         public int Column { get; init; }
         public int DesiredWidth { get; init; }
+        public int[] StartWidths { get; init; } = Array.Empty<int>();
     }
 
     /// <summary>Handles divider dragging, cursor and clicks on the header window.</summary>
@@ -199,7 +218,7 @@ public sealed class FittedListView : ListView
         {
             if (m.Msg == WmLeftButtonDown)
             {
-                int x = ClientX(m);
+                int x = LogicalClientX(m);
                 int hit = HitDivider(x);
                 if (hit == -1)
                 {
@@ -228,10 +247,15 @@ public sealed class FittedListView : ListView
             }
             else if (m.Msg == WmMouseMove && _dragColumn >= 0)
             {
-                int desired = _dragStartWidths[_dragColumn] + ClientX(m) - _dragStartX;
+                int desired = _dragStartWidths[_dragColumn] + LogicalClientX(m) - _dragStartX;
                 _list.ColumnDragged?.Invoke(
                     _list,
-                    new ColumnDragEventArgs { Column = _dragColumn, DesiredWidth = desired });
+                    new ColumnDragEventArgs
+                    {
+                        Column = _dragColumn,
+                        DesiredWidth = desired,
+                        StartWidths = (int[])_dragStartWidths.Clone(),
+                    });
                 m.Result = new IntPtr(1);
                 return;
             }
@@ -242,13 +266,28 @@ public sealed class FittedListView : ListView
                 m.Result = new IntPtr(1);
                 return;
             }
+            else if (m.Msg == WmEraseBackground)
+            {
+                // Paint the entire header in the theme colour so Windows never
+                // exposes its white background beside the last column.
+                Rect rect;
+                NativeMethods.GetClientRect(Handle, out rect);
+                using (Graphics g = Graphics.FromHdc(m.WParam))
+                using (Brush brush = new SolidBrush(Theme.SurfaceAlt))
+                {
+                    g.FillRectangle(brush, 0, 0, rect.Right - rect.Left, rect.Bottom - rect.Top);
+                }
+
+                m.Result = new IntPtr(1);
+                return;
+            }
             else if (m.Msg == WmSetCursor && (m.LParam.ToInt32() & 0xFFFF) == HtClient && _list.Columns.Count > 1)
             {
                 // WM_SETCURSOR's lParam carries the hit-test code, not mouse
                 // coordinates; compute the header-local X from the cursor.
                 Point origin = new Point(0, 0);
                 NativeMethods.ClientToScreen(Handle, ref origin);
-                int x = Cursor.Position.X - origin.X;
+                int x = (int)Math.Round((Cursor.Position.X - origin.X) / _list.DpiScale);
                 int hit = HitDivider(x);
                 Cursor.Current = hit >= 0 ? Cursors.SizeWE : Cursors.Default;
                 m.Result = new IntPtr(1);
@@ -280,9 +319,10 @@ public sealed class FittedListView : ListView
             return x >= outer - OuterEdgeHitRadius;
         }
 
-        private static int ClientX(Message m)
+        private int LogicalClientX(Message m)
         {
-            return unchecked((short)(m.LParam.ToInt64() & 0xFFFF));
+            int physical = unchecked((short)(m.LParam.ToInt64() & 0xFFFF));
+            return (int)Math.Round(physical / _list.DpiScale);
         }
     }
 
@@ -302,5 +342,8 @@ public sealed class FittedListView : ListView
 
         [DllImport("user32.dll")]
         public static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowScrollBar(IntPtr hWnd, int bar, bool show);
     }
 }
