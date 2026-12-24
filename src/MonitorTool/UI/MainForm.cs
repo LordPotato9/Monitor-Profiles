@@ -19,8 +19,8 @@ public sealed class MainForm : Form
     /// </summary>
     private DisplayProfile _draft = new();
 
-    private ListView _monitorList = null!;
-    private ListView _layoutList = null!;
+    private FittedListView _monitorList = null!;
+    private FittedListView _layoutList = null!;
     private StatusStrip _statusBar = null!;
     private ToolStripStatusLabel _statusLabel = null!;
     private Button _mirrorButton = null!;
@@ -191,7 +191,7 @@ public sealed class MainForm : Form
 
         panel.Controls.Add(MakeHeading("Displays"), 0, 0);
 
-        _monitorList = new ListView
+        _monitorList = new FittedListView
         {
             Dock = DockStyle.Fill,
             View = View.Details,
@@ -221,6 +221,8 @@ public sealed class MainForm : Form
         _monitorList.SelectedIndexChanged += (_, _) => UpdateActionState();
         _monitorList.DoubleClick += (_, _) => MirrorSelection();
         _monitorList.Resize += (_, _) => FitColumns(_monitorList);
+        _monitorList.ColumnWidthChanged += (_, _) => OnColumnWidthChanged(_monitorList);
+        _monitorList.DividerReleased += (_, _) => OnDividerReleased(_monitorList);
 
         panel.Controls.Add(_monitorList, 0, 1);
 
@@ -242,7 +244,7 @@ public sealed class MainForm : Form
 
         panel.Controls.Add(MakeHeading("Layouts"), 0, 0);
 
-        _layoutList = new ListView
+        _layoutList = new FittedListView
         {
             Dock = DockStyle.Fill,
             View = View.Details,
@@ -267,6 +269,8 @@ public sealed class MainForm : Form
         _layoutList.SelectedIndexChanged += (_, _) => UpdateActionState();
         _layoutList.DoubleClick += (_, _) => ApplySelectedLayout();
         _layoutList.Resize += (_, _) => FitColumns(_layoutList);
+        _layoutList.ColumnWidthChanged += (_, _) => OnColumnWidthChanged(_layoutList);
+        _layoutList.DividerReleased += (_, _) => OnDividerReleased(_layoutList);
 
         panel.Controls.Add(_layoutList, 0, 1);
 
@@ -412,6 +416,37 @@ public sealed class MainForm : Form
             TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
+    private void OnColumnWidthChanged(FittedListView list)
+    {
+        if (_fitting)
+        {
+            return;
+        }
+
+        RememberColumnWidths(list);
+        if (!list.IsTrackingDivider)
+        {
+            FitColumns(list);
+        }
+    }
+
+    private void OnDividerReleased(FittedListView list)
+    {
+        RememberColumnWidths(list);
+        FitColumns(list);
+    }
+
+    private void RememberColumnWidths(FittedListView list)
+    {
+        int[] widths = new int[list.Columns.Count];
+        for (int i = 0; i < widths.Length; i++)
+        {
+            widths[i] = list.Columns[i].Width;
+        }
+
+        _naturalWidths[list] = widths;
+    }
+
     /// <summary>
     /// Keeps the columns in step with the list width: they are stretched when
     /// there is room left and scaled down when they do not fit. Without this the
@@ -420,6 +455,11 @@ public sealed class MainForm : Form
     /// </summary>
     private void FitColumns(ListView list)
     {
+        if (_fitting)
+        {
+            return;
+        }
+
         int count = list.Columns.Count;
         if (count == 0)
         {
@@ -508,9 +548,17 @@ public sealed class MainForm : Form
             }
         }
 
-        for (int i = 0; i < count; i++)
+        _fitting = true;
+        try
         {
-            list.Columns[i].Width = widths[i];
+            for (int i = 0; i < count; i++)
+            {
+                list.Columns[i].Width = widths[i];
+            }
+        }
+        finally
+        {
+            _fitting = false;
         }
 
         if (!_appliedWidths.TryGetValue(list, out int[]? applied) || !SameWidths(applied, widths))
