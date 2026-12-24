@@ -222,6 +222,7 @@ public sealed class MainForm : Form
         _monitorList.DoubleClick += (_, _) => MirrorSelection();
         _monitorList.Resize += (_, _) => FitColumns(_monitorList);
         _monitorList.ColumnWidthChanged += (_, _) => OnColumnWidthChanged(_monitorList);
+        _monitorList.DividerMoved += (_, _) => OnDividerReleased(_monitorList);
         _monitorList.DividerReleased += (_, _) => OnDividerReleased(_monitorList);
 
         panel.Controls.Add(_monitorList, 0, 1);
@@ -270,6 +271,7 @@ public sealed class MainForm : Form
         _layoutList.DoubleClick += (_, _) => ApplySelectedLayout();
         _layoutList.Resize += (_, _) => FitColumns(_layoutList);
         _layoutList.ColumnWidthChanged += (_, _) => OnColumnWidthChanged(_layoutList);
+        _layoutList.DividerMoved += (_, _) => OnDividerReleased(_layoutList);
         _layoutList.DividerReleased += (_, _) => OnDividerReleased(_layoutList);
 
         panel.Controls.Add(_layoutList, 0, 1);
@@ -425,10 +427,7 @@ public sealed class MainForm : Form
         }
 
         RememberColumnWidths(list);
-        if (!list.IsTrackingDivider)
-        {
-            FitColumns(list);
-        }
+        FitColumns(list);
     }
 
     private void OnDividerReleased(FittedListView list)

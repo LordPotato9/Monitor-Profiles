@@ -13,10 +13,12 @@ public sealed class FittedListView : ListView
     private const int WmSetCursor = 0x0020;
     private const int LvmGetHeader = 0x101F;
     private const int HtClient = 1;
+    private const int HdnItemChangedA = -301;
     private const int HdnDividerDblClickA = -305;
     private const int HdnBeginTrackA = -306;
     private const int HdnEndTrackA = -307;
     private const int HdnTrackA = -308;
+    private const int HdnItemChangedW = -321;
     private const int HdnDividerDblClickW = -325;
     private const int HdnBeginTrackW = -326;
     private const int HdnEndTrackW = -327;
@@ -50,9 +52,13 @@ public sealed class FittedListView : ListView
 
     private HeaderCursorFilter? _headerFilter;
     private bool _ensuringHeaderFilter;
+    private bool _inRefit;
 
     /// <summary>True while the user is dragging a divider between columns.</summary>
     public bool IsTrackingDivider { get; private set; }
+
+    /// <summary>Raised when a column width changes during a divider drag.</summary>
+    public event EventHandler? DividerMoved;
 
     /// <summary>Raised when the user finishes dragging a divider.</summary>
     public event EventHandler? DividerReleased;
@@ -161,6 +167,24 @@ public sealed class FittedListView : ListView
                     return;
                 }
             }
+            else if (hdr.Code is HdnItemChangedA or HdnItemChangedW)
+            {
+                base.WndProc(ref m);
+                if (!_inRefit)
+                {
+                    _inRefit = true;
+                    try
+                    {
+                        DividerMoved?.Invoke(this, EventArgs.Empty);
+                    }
+                    finally
+                    {
+                        _inRefit = false;
+                    }
+                }
+
+                return;
+            }
         }
 
         base.WndProc(ref m);
@@ -195,7 +219,7 @@ public sealed class FittedListView : ListView
 
                 if (NativeMethods.GetWindowRect(Handle, out Rect rect) && NativeMethods.GetCursorPos(out System.Drawing.Point pt))
                 {
-                    if (pt.X - rect.Left >= lastEdge - 5)
+                    if (pt.X - rect.Left >= lastEdge - 10)
                     {
                         Cursor.Current = Cursors.Default;
                         m.Result = new IntPtr(1);
