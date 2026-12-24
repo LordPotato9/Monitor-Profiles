@@ -222,8 +222,7 @@ public sealed class MainForm : Form
         _monitorList.DoubleClick += (_, _) => MirrorSelection();
         _monitorList.Resize += (_, _) => FitColumns(_monitorList);
         _monitorList.ColumnWidthChanged += (_, _) => OnColumnWidthChanged(_monitorList);
-        _monitorList.DividerMoved += (_, _) => OnDividerReleased(_monitorList);
-        _monitorList.DividerReleased += (_, _) => OnDividerReleased(_monitorList);
+        _monitorList.ColumnDragged += (_, e) => OnColumnDragged(_monitorList, e.Column, e.DesiredWidth);
 
         panel.Controls.Add(_monitorList, 0, 1);
 
@@ -271,8 +270,7 @@ public sealed class MainForm : Form
         _layoutList.DoubleClick += (_, _) => ApplySelectedLayout();
         _layoutList.Resize += (_, _) => FitColumns(_layoutList);
         _layoutList.ColumnWidthChanged += (_, _) => OnColumnWidthChanged(_layoutList);
-        _layoutList.DividerMoved += (_, _) => OnDividerReleased(_layoutList);
-        _layoutList.DividerReleased += (_, _) => OnDividerReleased(_layoutList);
+        _layoutList.ColumnDragged += (_, e) => OnColumnDragged(_layoutList, e.Column, e.DesiredWidth);
 
         panel.Controls.Add(_layoutList, 0, 1);
 
@@ -430,9 +428,17 @@ public sealed class MainForm : Form
         FitColumns(list);
     }
 
-    private void OnDividerReleased(FittedListView list)
+    private void OnColumnDragged(FittedListView list, int column, int desiredWidth)
     {
-        RememberColumnWidths(list);
+        if (!_naturalWidths.TryGetValue(list, out int[]? natural) || natural.Length != list.Columns.Count)
+        {
+            RememberColumnWidths(list);
+            natural = _naturalWidths[list];
+        }
+
+        int[] widths = (int[])natural.Clone();
+        widths[column] = Math.Max(MinColumnWidth, desiredWidth);
+        _naturalWidths[list] = widths;
         FitColumns(list);
     }
 
@@ -477,10 +483,10 @@ public sealed class MainForm : Form
             _naturalWidths[list] = natural;
         }
 
-        // Fit the columns to the native header's full client width; leaving even
-        // a couple of pixels uncovered makes the header paint them white.
-        int headerWidth = list is FittedListView fitted ? fitted.HeaderClientWidth : list.ClientSize.Width;
-        int available = headerWidth - VerticalScrollBarWidth(list);
+        // Fit to the list client width so the columns never overflow into a
+        // horizontal scroll bar. The header's own 1-2 extra pixels are covered
+        // by OnDrawColumnHeader extending the last column's background.
+        int available = list.ClientSize.Width - VerticalScrollBarWidth(list);
         if (available <= 0)
         {
             return;
