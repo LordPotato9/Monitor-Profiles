@@ -10,6 +10,9 @@ namespace MonitorTool.UI;
 public sealed class FittedListView : ListView
 {
     private const int WmNotify = 0x004E;
+    private const int WmSetCursor = 0x0020;
+    private const int LvmGetHeader = 0x101F;
+    private const int HtClient = 1;
     private const int HdnDividerDblClickA = -305;
     private const int HdnBeginTrackA = -306;
     private const int HdnEndTrackA = -307;
@@ -36,14 +39,91 @@ public sealed class FittedListView : ListView
         public IntPtr PItem;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    private HeaderCursorFilter? _headerFilter;
+    private bool _ensuringHeaderFilter;
+
     /// <summary>True while the user is dragging a divider between columns.</summary>
     public bool IsTrackingDivider { get; private set; }
 
     /// <summary>Raised when the user finishes dragging a divider.</summary>
     public event EventHandler? DividerReleased;
 
+    /// <summary>
+    /// The full width of the native header control, including the few pixels
+    /// outside the ListView's own client rect. Fitting the columns to this
+    /// width avoids an unpainted strip at the right of the header.
+    /// </summary>
+    internal int HeaderClientWidth
+    {
+        get
+        {
+            if (!IsHandleCreated)
+            {
+                return ClientSize.Width;
+            }
+
+            IntPtr header = NativeMethods.SendMessage(Handle, LvmGetHeader, IntPtr.Zero, IntPtr.Zero);
+            if (header == IntPtr.Zero || !NativeMethods.GetClientRect(header, out Rect rect))
+            {
+                return ClientSize.Width;
+            }
+
+            return rect.Right - rect.Left;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        EnsureHeaderFilter();
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        _headerFilter?.ReleaseHandle();
+        _headerFilter = null;
+        base.OnHandleDestroyed(e);
+    }
+
+    private void EnsureHeaderFilter()
+    {
+        if (_ensuringHeaderFilter || !IsHandleCreated)
+        {
+            return;
+        }
+
+        _ensuringHeaderFilter = true;
+        try
+        {
+            IntPtr header = NativeMethods.SendMessage(Handle, LvmGetHeader, IntPtr.Zero, IntPtr.Zero);
+            if (header != IntPtr.Zero && _headerFilter?.Handle != header)
+            {
+                _headerFilter?.ReleaseHandle();
+                _headerFilter = new HeaderCursorFilter(this, header);
+            }
+        }
+        finally
+        {
+            _ensuringHeaderFilter = false;
+        }
+    }
+
     protected override void WndProc(ref Message m)
     {
+        if (_headerFilter is null || _headerFilter.Handle == IntPtr.Zero)
+        {
+            EnsureHeaderFilter();
+        }
+
         if (m.Msg == WmNotify && m.LParam != IntPtr.Zero)
         {
             NmHdr hdr = Marshal.PtrToStructure<NmHdr>(m.LParam);
@@ -81,7 +161,6 @@ public sealed class FittedListView : ListView
                     return;
                 }
             }
-
         }
 
         base.WndProc(ref m);
@@ -91,5 +170,56 @@ public sealed class FittedListView : ListView
     {
         NmHeader header = Marshal.PtrToStructure<NmHeader>(lParam);
         return header.Item >= Columns.Count - 1;
+    }
+
+    /// <summary>Shows the normal arrow over the fixed right edge of the header.</summary>
+    private sealed class HeaderCursorFilter : NativeWindow
+    {
+        private readonly FittedListView _list;
+
+        public HeaderCursorFilter(FittedListView list, IntPtr header)
+        {
+            _list = list;
+            AssignHandle(header);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WmSetCursor && (m.LParam.ToInt32() & 0xFFFF) == HtClient && _list.Columns.Count > 0)
+            {
+                int lastEdge = 0;
+                for (int i = 0; i < _list.Columns.Count; i++)
+                {
+                    lastEdge += _list.Columns[i].Width;
+                }
+
+                if (NativeMethods.GetWindowRect(Handle, out Rect rect) && NativeMethods.GetCursorPos(out System.Drawing.Point pt))
+                {
+                    if (pt.X - rect.Left >= lastEdge - 5)
+                    {
+                        Cursor.Current = Cursors.Default;
+                        m.Result = new IntPtr(1);
+                        return;
+                    }
+                }
+            }
+
+            base.WndProc(ref m);
+        }
+    }
+
+    private static class NativeMethods
+    {
+        [DllImport("user32.dll")]
+        public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetClientRect(IntPtr hWnd, out Rect rect);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out Rect rect);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetCursorPos(out System.Drawing.Point point);
     }
 }

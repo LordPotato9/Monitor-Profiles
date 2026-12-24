@@ -385,12 +385,13 @@ public sealed class MainForm : Form
         var list = sender as ListView;
         Rectangle bounds = e.Bounds;
 
-        // The native header control paints the strip to the right of the last
+        // The native header control paints any strip to the right of the last
         // column in the system colour, which shows up as a white gap. The last
-        // column is painted across the whole list width so it is covered.
+        // column is painted across the whole header width so it is covered.
         if (list is not null && e.ColumnIndex == list.Columns.Count - 1)
         {
-            int width = list.ClientSize.Width - bounds.Left;
+            int headerWidth = list is FittedListView fitted ? fitted.HeaderClientWidth : list.ClientSize.Width;
+            int width = headerWidth - bounds.Left;
             if (width > bounds.Width)
             {
                 bounds = new Rectangle(bounds.Left, bounds.Top, width, bounds.Height);
@@ -477,9 +478,10 @@ public sealed class MainForm : Form
             _naturalWidths[list] = natural;
         }
 
-        // The list keeps one pixel for the border, a little more keeps the
-        // scroll bar away.
-        int available = list.ClientSize.Width - VerticalScrollBarWidth(list) - 2;
+        // Fit the columns to the native header's full client width; leaving even
+        // a couple of pixels uncovered makes the header paint them white.
+        int headerWidth = list is FittedListView fitted ? fitted.HeaderClientWidth : list.ClientSize.Width;
+        int available = headerWidth - VerticalScrollBarWidth(list);
         if (available <= 0)
         {
             return;
