@@ -12,11 +12,17 @@ public sealed class FittedListView : ListView
     private const int WmNotify = 0x004E;
     private const int WmSetCursor = 0x0020;
     private const int WmEraseBackground = 0x0086;
+    private const int WmSetRedraw = 0x000B;
     private const int WmLeftButtonDown = 0x0201;
     private const int WmMouseMove = 0x0200;
     private const int WmLeftButtonUp = 0x0202;
     private const int SbHorizontal = 0;
     private const int LvmGetHeader = 0x101F;
+    private const int RdwInvalidate = 0x0001;
+    private const int RdwAllChildren = 0x0080;
+    private const int RdwUpdateNow = 0x0100;
+    private const int RdwErase = 0x0004;
+    private const int RdwEraseNow = 0x0200;
     private const int HtClient = 1;
     private const int HdnDividerDblClickA = -305;
     private const int HdnBeginTrackA = -306;
@@ -103,6 +109,11 @@ public sealed class FittedListView : ListView
 
     private double DpiScale => Math.Max(0.5, DeviceDpi / 96.0);
 
+    public FittedListView()
+    {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
@@ -146,6 +157,20 @@ public sealed class FittedListView : ListView
             EnsureHeaderFilter();
         }
 
+        if (m.Msg == WmEraseBackground && IsHandleCreated)
+        {
+            Rect rect;
+            NativeMethods.GetClientRect(Handle, out rect);
+            using (Graphics g = Graphics.FromHdc(m.WParam))
+            using (Brush brush = new SolidBrush(Theme.Surface))
+            {
+                g.FillRectangle(brush, 0, 0, rect.Right - rect.Left, rect.Bottom - rect.Top);
+            }
+
+            m.Result = new IntPtr(1);
+            return;
+        }
+
         if (m.Msg == WmNotify && m.LParam != IntPtr.Zero)
         {
             NmHdr hdr = Marshal.PtrToStructure<NmHdr>(m.LParam);
@@ -179,6 +204,82 @@ public sealed class FittedListView : ListView
         }
 
         return edges;
+    }
+
+    /// <summary>
+    /// Sets every column width in one redraw batch. Setting widths one by one
+    /// makes the native control repaint (and briefly show a scroll bar or a
+    /// blank strip) for each intermediate width, which flickers the text.
+    /// </summary>
+    internal void ApplyColumnWidthsAtomically(int[] widths)
+    {
+        if (!IsHandleCreated)
+        {
+            for (int i = 0; i < widths.Length && i < Columns.Count; i++)
+            {
+                Columns[i].Width = widths[i];
+            }
+
+            return;
+        }
+
+        int count = Math.Min(widths.Length, Columns.Count);
+        bool[] changed = new bool[count];
+        int[] oldWidths = new int[count];
+        bool any = false;
+        for (int i = 0; i < count; i++)
+        {
+            oldWidths[i] = Columns[i].Width;
+            changed[i] = oldWidths[i] != widths[i];
+            any |= changed[i];
+        }
+
+        if (!any)
+        {
+            NativeMethods.ShowScrollBar(Handle, SbHorizontal, false);
+            return;
+        }
+
+        // Apply shrinking columns first so the total width never exceeds the
+        // client area mid-update (which would flash a horizontal scroll bar or
+        // expose an unpainted strip).
+        int[] order = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            order[i] = i;
+        }
+
+        Array.Sort(order, (a, b) =>
+        {
+            int da = widths[a] - oldWidths[a];
+            int db = widths[b] - oldWidths[b];
+            int wa = da < 0 ? 0 : da > 0 ? 2 : 1;
+            int wb = db < 0 ? 0 : db > 0 ? 2 : 1;
+            return wa.CompareTo(wb);
+        });
+
+        NativeMethods.SendMessage(Handle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero);
+        try
+        {
+            for (int n = 0; n < order.Length; n++)
+            {
+                int i = order[n];
+                if (changed[i])
+                {
+                    Columns[i].Width = widths[i];
+                }
+            }
+
+            NativeMethods.ShowScrollBar(Handle, SbHorizontal, false);
+        }
+        finally
+        {
+            NativeMethods.SendMessage(Handle, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
+            // Redraw without erasing: owner-draw paints every item row and the
+            // header filter paints the header background, so erasing would only
+            // flash the background colour through the text.
+            NativeMethods.RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, RdwInvalidate | RdwAllChildren | RdwUpdateNow);
+        }
     }
 
     /// <summary>
@@ -345,5 +446,8 @@ public sealed class FittedListView : ListView
 
         [DllImport("user32.dll")]
         public static extern bool ShowScrollBar(IntPtr hWnd, int bar, bool show);
+
+        [DllImport("user32.dll")]
+        public static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
     }
 }

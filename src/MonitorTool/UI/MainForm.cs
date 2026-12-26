@@ -36,7 +36,6 @@ public sealed class MainForm : Form
     private readonly Dictionary<ListView, int[]> _naturalWidths = new();
 
     /// <summary>The width the columns have right now, used to spot a change.</summary>
-    private readonly Dictionary<ListView, int[]> _appliedWidths = new();
 
     /// <summary>Guards the column fit against its own resize.</summary>
     private bool _fitting;
@@ -489,23 +488,12 @@ public sealed class MainForm : Form
         _fitting = true;
         try
         {
-            for (int i = 0; i < count; i++)
-            {
-                list.Columns[i].Width = widths[i];
-            }
+            list.ApplyColumnWidthsAtomically(widths);
         }
         finally
         {
             _fitting = false;
         }
-
-        if (!_appliedWidths.TryGetValue(list, out int[]? applied) || !SameWidths(applied, widths))
-        {
-            _appliedWidths[list] = widths;
-            RefreshScrollRange(list);
-        }
-
-        list.HideHorizontalScrollBar();
     }
 
     private void RememberColumnWidths(FittedListView list)
@@ -624,63 +612,17 @@ public sealed class MainForm : Form
         _fitting = true;
         try
         {
-            for (int i = 0; i < count; i++)
+            if (list is FittedListView fitted)
             {
-                list.Columns[i].Width = widths[i];
+                fitted.ApplyColumnWidthsAtomically(widths);
             }
-        }
-        finally
-        {
-            _fitting = false;
-        }
-
-        if (!_appliedWidths.TryGetValue(list, out int[]? applied) || !SameWidths(applied, widths))
-        {
-            _appliedWidths[list] = widths;
-            RefreshScrollRange(list);
-        }
-
-        if (list is FittedListView fitted)
-        {
-            fitted.HideHorizontalScrollBar();
-        }
-    }
-
-    private static bool SameWidths(int[] left, int[] right)
-    {
-        if (left.Length != right.Length)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < left.Length; i++)
-        {
-            if (left[i] != right[i])
+            else
             {
-                return false;
+                for (int i = 0; i < count; i++)
+                {
+                    list.Columns[i].Width = widths[i];
+                }
             }
-        }
-
-        return true;
-    }
-    /// <summary>
-    /// The native list keeps the horizontal scroll bar on screen when the
-    /// columns become narrower. A short resize makes the control look at the
-    /// range again, so the bar disappears when everything fits.
-    /// </summary>
-    private void RefreshScrollRange(ListView list)
-    {
-        if (_fitting)
-        {
-            return;
-        }
-
-        _fitting = true;
-        try
-        {
-            int width = list.Width;
-            list.Width = width - 1;
-            list.Width = width;
         }
         finally
         {
